@@ -3,7 +3,7 @@
 * @package		plg_user_regauth
 * @copyright	Copyright (C) 2022-2026 RJCreations. All rights reserved.
 * @license		GNU General Public License version 3 or later; see LICENSE.txt
-* @since		1.5.4
+* @since		1.5.6
 */
 namespace RJCreations\Plugin\User\Regauth\Extension;
 
@@ -13,8 +13,15 @@ use Joomla\CMS\Factory;
 use Joomla\CMS\Form\Form;
 use Joomla\CMS\Language\Text;
 use Joomla\CMS\Plugin\CMSPlugin;
+use Joomla\CMS\Event\Model\PrepareFormEvent;
+use Joomla\CMS\Event\Model\PrepareDataEvent;
+use Joomla\CMS\Event\Model\BeforeValidateDataEvent;
+use Joomla\CMS\Event\User\BeforeSaveEvent;
+use Joomla\Event\SubscriberInterface;
+use Joomla\Event\Event;
 
-final class Regauth extends CMSPlugin
+
+final class Regauth extends CMSPlugin implements SubscriberInterface
 {
 	protected $autoloadLanguage = true;
 	protected $app;
@@ -35,14 +42,27 @@ final class Regauth extends CMSPlugin
 		}
 	}
 
+	public static function getSubscribedEvents (): array
+	{
+		return [
+			'onPlgRegAuthValidate' => 'onPlgRegAuthValidateListener',
+			'onContentPrepareForm' => 'onContentPrepareFormListener',
+			'onUserBeforeDataValidation' => 'onUserBeforeDataValidationListener',
+			'onUserBeforeSave' => 'onUserBeforeSaveListener',
+			'onContentPrepareData' => 'onContentPrepareDataListener'
+		];
+	}
 
 	// here we insert an 'authorization' field into the registration form
-	public function onContentPrepareForm ($form, $data=null)
+	public function onContentPrepareFormListener (PrepareFormEvent $event)
 	{
+		$form = $event->getForm();
+		$data = $event->getData();
+
 		// Check we are manipulating the correct form.
 		$name = $form->getName();
 		if (!in_array($name, array('com_users.registration'))) {
-			return true;
+			return;
 		}
 
 		if (is_object($data)) {
@@ -79,16 +99,17 @@ final class Regauth extends CMSPlugin
 
 		// set a timecheck value to defeat rapid 'bot submissions
 		$form->setValue('sbtmck', null, base64_encode($this->orca(bin2hex(time()))));
-
-		return true;
 	}
-
 
 	// here we check that the form wasn't submitted too quickly (bot?)
 	//	and that the correct authorization value was entered
-	public function onUserBeforeSave ($user, $isnew, $new)
+	public function onUserBeforeSaveListener (BeforeSaveEvent $event)
 	{
-		if (!$isnew || $this->app->isClient('administrator')) return true;
+		$isNew = $event->getIsNew();
+		$user = $event->getUser();
+		$new = $event->getData();
+		
+		if (!$isnew || $this->app->isClient('administrator')) return;
 
 		$jform = $this->app->input->post->get('jform', [], 'array');
 
@@ -111,40 +132,38 @@ final class Regauth extends CMSPlugin
 		if (!empty($jform['invite'])) {
 			$this->storeInvite($jform['invite']);
 		}
-
-		return true;
 	}
-
 
 	// here we can set some user default settings
-	public function onContentPrepareData ($context, $data=null)
+	public function onContentPrepareDataListener (PrepareDataEvent $event): void
 	{
-		if ($context == 'com_users.registration') {
+		if ($event->getContext() == 'com_users.registration') {
 			// flag to avoid multiple message
-			$data->regauth = 1;
-		//	$data->authcode='';
+			$event->getData()->regauth = 1;
 		}
-		return true;
 	}
 
-
 	// if a valid authcode has been entered, inject any configured group membership
-	public function onUserBeforeDataValidation ($form, &$data)
+	public function onUserBeforeDataValidationListener (BeforeValidateDataEvent $event): void
 	{
-		if ($form->getName() == 'com_users.registration' && (!empty($data['authcode']) || !empty($data['authicode']))) {
+		$data = $event->getData();
+		if ($event->getForm()->getName() == 'com_users.registration' && (!empty($data['authcode']) || !empty($data['authicode']))) {
 			if (!empty($data['authicode'])) $data['authcode'] = $data['authicode'];
 			$code = trim($data['authcode']);
 			if (array_key_exists($code, $this->codes)) {
 				$data['groups'] = $this->codes[$code] ?: [2];
 			} else $data['groups'] = [2];	// <- required to prevent failure when bad authcode
+			$event->updateData($data);
 		}
 	}
 
-
 	// triggered by the registration form authcode validation rule
-	public function onPlgRegAuthValidate ($authcode)
+	public function onPlgRegAuthValidateListener (Event $event): void
 	{
-		return array_key_exists($authcode, $this->codes);
+		if ($event) {
+			$authcode = $event->getArgument('subject')->authcode;
+			$event->setArgument('valid', array_key_exists($authcode, $this->codes));
+		}
 	}
 
 	private function storeInvite ($key)
@@ -213,6 +232,5 @@ final class Regauth extends CMSPlugin
 		}
 		return $r;
 	}
-
 
 }
